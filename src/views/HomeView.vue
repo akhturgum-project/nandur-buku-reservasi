@@ -1,6 +1,6 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { MapPinIcon, ClockIcon, ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon, UsersIcon, CalendarDaysIcon, GlobeAltIcon, BookOpenIcon, TagIcon, ChatBubbleLeftRightIcon } from '@heroicons/vue/24/outline'
+import { MapPinIcon, ClockIcon, ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon, UsersIcon, CalendarDaysIcon, GlobeAltIcon, BookOpenIcon, TagIcon } from '@heroicons/vue/24/outline'
 import BookingModal from '../components/BookingModal.vue'
 import { GAS_URL } from '../config.js'
 import { DEFAULT_LONG_HOLIDAY, normalizeLongHoliday } from '../constants/holiday.js'
@@ -62,26 +62,17 @@ const currentMonthYear = computed(() => {
 })
 
 // --- DATA SLOTS ---
-const getSlotsForDay = (dayOfWeek) => {
-  return [
-    { id: 1, label: '12:00 - 14:00 WIB', time: 'Pertama' },
-    { id: 2, label: '14:30 - 16:30 WIB', time: 'Kedua' },
-    { id: 3, label: '17:00 - 19:00 WIB', time: 'Ketiga' }
-  ]
-}
-
-const currentSlots = computed(() => {
-  if (!selectedDate.value) return []
-  return getSlotsForDay(selectedDate.value.dateObj.getDay())
-})
+const SLOTS = [
+  { id: 1, label: '12:00 - 14:00 WIB', time: 'Pertama', fullName: 'Pertama (12:00 - 14:00 WIB)' },
+  { id: 2, label: '14:30 - 16:30 WIB', time: 'Kedua', fullName: 'Kedua (14:30 - 16:30 WIB)' },
+  { id: 3, label: '17:00 - 19:00 WIB', time: 'Ketiga', fullName: 'Ketiga (17:00 - 19:00 WIB)' }
+]
 
 const bookedSlots = ref({})
-const isFetchingAvailability = ref(true)
 const isInitialLoading = ref(true)
 const longHoliday = ref({ ...DEFAULT_LONG_HOLIDAY })
 
 const fetchAvailability = async () => {
-  isFetchingAvailability.value = true
   try {
     // Menggunakan cache buster agar browser tidak menggunakan data lama (cache)
     const res = await fetch(`${GAS_URL}?t=${new Date().getTime()}`)
@@ -96,8 +87,6 @@ const fetchAvailability = async () => {
           const dateObj = new Date(b.tanggal)
           dateObj.setUTCHours(dateObj.getUTCHours() + 12)
           const dateStr = dateObj.toISOString().split('T')[0]
-          
-          const dayOfWeek = dateObj.getDay()
           
           let slotName = String(b.slot)
           
@@ -118,28 +107,17 @@ const fetchAvailability = async () => {
   } catch (err) {
     console.error("Gagal menarik data jadwal:", err)
   } finally {
-    isFetchingAvailability.value = false
     isInitialLoading.value = false
   }
 }
 
 const checkAvailability = (dateStr, slot) => {
-  const slotName = `${slot.time} (${slot.label})`
-  const key = `${dateStr}-${slotName}`
-  return !bookedSlots.value[key]
+  return !bookedSlots.value[`${dateStr}-${slot.fullName}`]
 }
 
 const isFullyBooked = (dateStr) => {
-  if (isFetchingAvailability.value || Object.keys(bookedSlots.value).length === 0) return false
-  const [y, m, d] = dateStr.split('-')
-  const dateObj = new Date(y, m - 1, d)
-  const daySlots = getSlotsForDay(dateObj.getDay())
-  
-  return daySlots.every(slot => {
-    const slotName = `${slot.time} (${slot.label})`
-    const key = `${dateStr}-${slotName}`
-    return bookedSlots.value[key]
-  })
+  if (isInitialLoading.value || Object.keys(bookedSlots.value).length === 0) return false
+  return SLOTS.every(slot => bookedSlots.value[`${dateStr}-${slot.fullName}`])
 }
 
 // --- MODAL STATE ---
@@ -152,11 +130,9 @@ const openModal = (slot) => {
 }
 
 const isSuccessModalOpen = ref(false)
-const isDescriptionExpanded = ref(false)
 const isRulesExpanded = ref(false)
 
-const handleBookingSubmit = (formData) => {
-  console.log('Data Reservasi Tersimpan:', formData)
+const handleBookingSubmit = () => {
   isModalOpen.value = false
   isSuccessModalOpen.value = true
 }
@@ -264,14 +240,9 @@ onMounted(() => {
           Pilih Sesi untuk hari {{ selectedDate.fullDayName }} {{ selectedDate.date }}/{{ selectedDate.dateObj.getMonth() + 1 }}
         </h2>
         
-        <div v-if="isFetchingAvailability" class="flex flex-col items-center justify-center p-8 text-nandur-green/70">
-          <div class="animate-spin rounded-full h-8 w-8 border-4 border-nandur-green/30 border-t-nandur-green mb-3"></div>
-          <p class="text-sm font-medium animate-pulse">Mengecek ketersediaan jadwal...</p>
-        </div>
-
-        <div v-else class="flex flex-col gap-3 px-1">
+        <div class="flex flex-col gap-3 px-1">
           <div 
-            v-for="slot in currentSlots" 
+            v-for="slot in SLOTS" 
             :key="slot.id"
             @click="checkAvailability(selectedDate.fullDateStr, slot) && openModal(slot)"
             class="relative overflow-hidden rounded-xl p-6 border transition-all duration-300 group flex items-center justify-between"
