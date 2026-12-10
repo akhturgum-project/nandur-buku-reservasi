@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue'
 import { MapPinIcon, ClockIcon, ChevronLeftIcon, ChevronRightIcon, ChevronDownIcon, UsersIcon, CalendarDaysIcon, GlobeAltIcon, BookOpenIcon, TagIcon, ChatBubbleLeftRightIcon } from '@heroicons/vue/24/outline'
 import BookingModal from '../components/BookingModal.vue'
 import { GAS_URL } from '../config.js'
+import { DEFAULT_LONG_HOLIDAY, normalizeLongHoliday } from '../constants/holiday.js'
 
 // --- DATA CALENDAR ---
 const dates = ref([])
@@ -76,6 +77,8 @@ const currentSlots = computed(() => {
 
 const bookedSlots = ref({})
 const isFetchingAvailability = ref(true)
+const isInitialLoading = ref(true)
+const longHoliday = ref({ ...DEFAULT_LONG_HOLIDAY })
 
 const fetchAvailability = async () => {
   isFetchingAvailability.value = true
@@ -83,36 +86,40 @@ const fetchAvailability = async () => {
     // Menggunakan cache buster agar browser tidak menggunakan data lama (cache)
     const res = await fetch(`${GAS_URL}?t=${new Date().getTime()}`)
     const json = await res.json()
-    if (json.success && json.data) {
-      const newBooked = {}
-      json.data.forEach(b => {
-        // GAS mengembalikan ISO string UTC (bergeser mundur karena beda zona waktu).
-        // Kita paksa maju 12 jam di zona UTC untuk mendapatkan tanggal aslinya dengan aman
-        const dateObj = new Date(b.tanggal)
-        dateObj.setUTCHours(dateObj.getUTCHours() + 12)
-        const dateStr = dateObj.toISOString().split('T')[0]
-        
-        const dayOfWeek = dateObj.getDay()
-        
-        let slotName = String(b.slot)
-        
-        // Normalisasi format lama (1, 2, 3) atau (Siang, Sore, Petang) ke format baru
-        if (slotName == '1' || slotName.includes('Siang') || slotName.includes('Pertama')) {
-           slotName = 'Pertama (12:00 - 14:00 WIB)'
-        } else if (slotName == '2' || slotName.includes('Sore') || slotName.includes('Kedua')) {
-           slotName = 'Kedua (14:30 - 16:30 WIB)'
-        } else if (slotName == '3' || slotName.includes('Petang') || slotName.includes('Ketiga')) {
-           slotName = 'Ketiga (17:00 - 19:00 WIB)'
-        }
+    if (json.success) {
+      longHoliday.value = normalizeLongHoliday(json.longHoliday)
+      if (json.data) {
+        const newBooked = {}
+        json.data.forEach(b => {
+          // GAS mengembalikan ISO string UTC (bergeser mundur karena beda zona waktu).
+          // Kita paksa maju 12 jam di zona UTC untuk mendapatkan tanggal aslinya dengan aman
+          const dateObj = new Date(b.tanggal)
+          dateObj.setUTCHours(dateObj.getUTCHours() + 12)
+          const dateStr = dateObj.toISOString().split('T')[0]
+          
+          const dayOfWeek = dateObj.getDay()
+          
+          let slotName = String(b.slot)
+          
+          // Normalisasi format lama (1, 2, 3) atau (Siang, Sore, Petang) ke format baru
+          if (slotName == '1' || slotName.includes('Siang') || slotName.includes('Pertama')) {
+             slotName = 'Pertama (12:00 - 14:00 WIB)'
+          } else if (slotName == '2' || slotName.includes('Sore') || slotName.includes('Kedua')) {
+             slotName = 'Kedua (14:30 - 16:30 WIB)'
+          } else if (slotName == '3' || slotName.includes('Petang') || slotName.includes('Ketiga')) {
+             slotName = 'Ketiga (17:00 - 19:00 WIB)'
+          }
 
-        newBooked[`${dateStr}-${slotName}`] = true
-      })
-      bookedSlots.value = newBooked
+          newBooked[`${dateStr}-${slotName}`] = true
+        })
+        bookedSlots.value = newBooked
+      }
     }
   } catch (err) {
     console.error("Gagal menarik data jadwal:", err)
   } finally {
     isFetchingAvailability.value = false
+    isInitialLoading.value = false
   }
 }
 
@@ -161,7 +168,27 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-nandur-bg font-sans flex flex-col items-center pb-28 md:pb-34 relative">
+  <!-- INITIAL LOADING -->
+  <div v-if="isInitialLoading" class="min-h-screen w-full bg-[#FDFBF7] flex flex-col items-center justify-center px-6">
+    <img src="/nandur-buku-icon.webp" alt="Logo Nandur Buku" width="64" height="64" class="w-16 h-16 object-contain mb-4 opacity-90" />
+    <div class="animate-spin rounded-full h-7 w-7 border-4 border-nandur-green/25 border-t-nandur-green"></div>
+  </div>
+
+  <!-- MODE LIBUR PANJANG -->
+  <div v-else-if="longHoliday.enabled" class="min-h-screen w-full bg-[#FDFBF7] font-sans flex flex-col items-center justify-center px-6 py-12 text-center">
+    <main class="max-w-xl mx-auto flex flex-col items-center">
+      <img src="/nandur-buku-icon.webp" alt="Logo Nandur Buku" width="96" height="96" class="w-20 h-20 md:w-24 md:h-24 object-contain mb-8" />
+      <h1 class="font-serif text-3xl md:text-5xl font-bold text-nandur-green leading-tight mb-5">
+        {{ longHoliday.title }}
+      </h1>
+      <p class="text-base md:text-lg text-nandur-text/80 leading-relaxed whitespace-pre-line">
+        {{ longHoliday.message }}
+      </p>
+    </main>
+  </div>
+
+  <!-- HALAMAN RESERVASI NORMAL -->
+  <div v-else class="min-h-screen bg-nandur-bg font-sans flex flex-col items-center pb-28 md:pb-34 relative">
     
     <!-- HEADER -->
     <header class="w-full max-w-3xl px-6 pt-8 pb-5 md:pt-16 md:pb-8">

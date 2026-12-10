@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { GAS_URL } from '../config.js'
+import { DEFAULT_LONG_HOLIDAY, normalizeLongHoliday } from '../constants/holiday.js'
 
 // State Autentikasi
 const pin = ref('')
@@ -18,6 +19,74 @@ const activeTab = ref('reservasi') // 'reservasi' | 'libur'
 // State Form Blokir
 const blockDate = ref('')
 const isBlocking = ref(false)
+
+// State Mode Libur Panjang
+const longHoliday = ref({ ...DEFAULT_LONG_HOLIDAY })
+const isSavingLongHoliday = ref(false)
+const longHolidayFeedback = ref({ type: '', message: '' })
+
+const resetLongHolidayText = () => {
+  longHoliday.value.title = DEFAULT_LONG_HOLIDAY.title
+  longHoliday.value.message = DEFAULT_LONG_HOLIDAY.message
+  longHolidayFeedback.value = { type: '', message: '' }
+}
+
+const handleSaveLongHoliday = async () => {
+  longHolidayFeedback.value = { type: '', message: '' }
+  const finalTitle = longHoliday.value.title.trim() || DEFAULT_LONG_HOLIDAY.title
+  const finalMessage = longHoliday.value.message.trim() || DEFAULT_LONG_HOLIDAY.message
+
+  longHoliday.value.title = finalTitle
+  longHoliday.value.message = finalMessage
+
+  isSavingLongHoliday.value = true
+  try {
+    const payload = {
+      action: 'set_long_holiday',
+      pin: pin.value,
+      enabled: longHoliday.value.enabled,
+      title: finalTitle,
+      message: finalMessage
+    }
+
+    const res = await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    })
+    const json = await res.json()
+
+    if (json.success) {
+      longHoliday.value = normalizeLongHoliday(
+        json.longHoliday || {
+          enabled: longHoliday.value.enabled,
+          title: finalTitle,
+          message: finalMessage
+        }
+      )
+      longHolidayFeedback.value = {
+        type: 'success',
+        message: longHoliday.value.enabled
+          ? 'Mode Libur Panjang aktif. Halaman reservasi kini menampilkan halaman pengumuman.'
+          : 'Mode Libur Panjang dimatikan. Halaman reservasi kembali normal.'
+      }
+    } else {
+      longHolidayFeedback.value = {
+        type: 'error',
+        message:
+          json.message ||
+          'Gagal menyimpan pengaturan. Pastikan Google Apps Script (kode.gs) sudah diperbarui untuk action set_long_holiday.'
+      }
+    }
+  } catch (err) {
+    longHolidayFeedback.value = {
+      type: 'error',
+      message: 'Koneksi gagal. Periksa internet Anda dan coba lagi.'
+    }
+  } finally {
+    isSavingLongHoliday.value = false
+  }
+}
 
 // Formatting
 const formatDateIndo = (dateStr) => {
@@ -58,6 +127,7 @@ const handleLogin = async () => {
         parsedBookings.sort((a, b) => new Date(b.tanggalAsli) - new Date(a.tanggalAsli))
         
         bookings.value = parsedBookings
+        longHoliday.value = normalizeLongHoliday(json.longHoliday)
         isAuthenticated.value = true
       }
     } else {
@@ -186,8 +256,25 @@ const handleBlockDay = async () => {
 }
 
 const isUnblocking = ref(null)
+const selectedBlockedDays = ref([])
+const isBulkUnblocking = ref(false)
+const bulkProgress = ref({ current: 0, total: 0 })
+
+const getTodayLocalStr = () => {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+const isPastBlockedDay = (dateStr) => dateStr < getTodayLocalStr()
+
 const handleUnblockDay = async (dateStr) => {
-  if (!confirm(`Buka kembali tanggal ${formatDateIndo(dateStr)} untuk publik?`)) return
+  const actionLabel = isPastBlockedDay(dateStr)
+    ? `Hapus tanggal ${formatDateIndo(dateStr)} dari daftar hari libur?`
+    : `Buka kembali tanggal ${formatDateIndo(dateStr)} untuk publik?`
+  if (!confirm(actionLabel)) return
   
   isUnblocking.value = dateStr
   try {
@@ -197,14 +284,84 @@ const handleUnblockDay = async (dateStr) => {
       pin: pin.value
     }
     
-    await fetch(GAS_URL, { method: 'POST', body: JSON.stringify(payload) })
-    alert(`Tanggal ${formatDateIndo(dateStr)} sukses dibuka kembali!`)
+    await fetch(GAS_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    })
+    selectedBlockedDays.value = selectedBlockedDays.value.filter(d => d !== dateStr)
+    alert(`Tanggal ${formatDateIndo(dateStr)} berhasil dihapus dari daftar!`)
     await handleLogin() // Refresh data
   } catch (err) {
-    alert("Gagal membuka kembali hari libur.")
+    alert("Gagal menghapus hari libur.")
   } finally {
     isUnblocking.value = null
   }
+}
+
+const unblockDatesBatch = async (datesToDelete, confirmMsg) => {
+  if (!datesToDelete.length) return
+  if (!confirm(confirmMsg)) return
+
+  isBulkUnblocking.value = true
+  bulkProgress.value = { current: 0, total: datesToDelete.length }
+  let successCount = 0
+
+  try {
+    for (const dateStr of datesToDelete) {
+      try {
+        const payload = {
+          action: 'unblock',
+          tanggal: dateStr,
+          pin: pin.value
+        }
+        await fetch(GAS_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload)
+        })
+        successCount++
+      } catch (err) {
+        console.error('Gagal menghapus tanggal:', dateStr, err)
+      } finally {
+        bulkProgress.value.current++
+      }
+    }
+
+    selectedBlockedDays.value = []
+    await handleLogin()
+    alert(`${successCount} dari ${datesToDelete.length} tanggal hari libur berhasil dihapus!`)
+  } finally {
+    isBulkUnblocking.value = false
+    bulkProgress.value = { current: 0, total: 0 }
+  }
+}
+
+const handleDeletePastBlockedDays = () => {
+  const targets = [...pastBlockedDays.value]
+  if (!targets.length) return
+  unblockDatesBatch(
+    targets,
+    `Hapus ${targets.length} tanggal libur yang sudah lewat dari daftar? Tanggal libur yang akan datang tidak akan dihapus.`
+  )
+}
+
+const handleDeleteSelectedBlockedDays = () => {
+  const targets = [...selectedBlockedDays.value]
+  if (!targets.length) return
+  unblockDatesBatch(
+    targets,
+    `Hapus ${targets.length} tanggal libur yang dipilih dari daftar?`
+  )
+}
+
+const handleDeleteAllBlockedDays = () => {
+  const targets = [...blockedDays.value]
+  if (!targets.length) return
+  unblockDatesBatch(
+    targets,
+    `YAKIN HAPUS SEMUA? Seluruh ${targets.length} tanggal di Daftar Hari Libur akan dihapus dan dibuka kembali untuk publik.`
+  )
 }
 
 // Filter Bulan
@@ -254,6 +411,20 @@ const blockedDays = computed(() => {
   })
   return Array.from(dates).sort((a, b) => b.localeCompare(a)) // descending
 })
+
+const pastBlockedDays = computed(() => blockedDays.value.filter(d => isPastBlockedDay(d)))
+
+const allBlockedSelected = computed(() => {
+  return blockedDays.value.length > 0 && selectedBlockedDays.value.length === blockedDays.value.length
+})
+
+const toggleSelectAllBlocked = () => {
+  if (allBlockedSelected.value) {
+    selectedBlockedDays.value = []
+  } else {
+    selectedBlockedDays.value = [...blockedDays.value]
+  }
+}
 </script>
 
 <template>
@@ -475,7 +646,106 @@ const blockedDays = computed(() => {
         <div v-else-if="activeTab === 'libur'" class="w-full max-w-2xl mx-auto space-y-6">
           <div class="mb-8">
             <h2 class="text-3xl font-black text-nandur-green mb-2">Kelola Hari Libur</h2>
-            <p class="text-gray-500">Tutup semua sesi (Pertama, Kedua, Ketiga) secara paksa pada tanggal tertentu.</p>
+            <p class="text-gray-500">Atur mode libur panjang atau tutup semua sesi pada tanggal tertentu.</p>
+          </div>
+
+          <!-- Card Mode Libur Panjang -->
+          <div class="bg-white rounded-3xl p-8 md:p-10 shadow-sm border border-nandur-cream space-y-6">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 class="text-xl font-black text-nandur-text">Mode Libur Panjang</h3>
+                <p class="text-sm text-gray-500 mt-1">
+                  Aktifkan untuk mengganti seluruh halaman reservasi menjadi halaman pengumuman sementara.
+                </p>
+              </div>
+              <div class="flex items-center gap-3 shrink-0">
+                <span
+                  class="text-xs font-bold uppercase tracking-wider px-2.5 py-1 rounded-full"
+                  :class="longHoliday.enabled ? 'bg-nandur-green/10 text-nandur-green' : 'bg-gray-100 text-gray-500'"
+                >
+                  {{ longHoliday.enabled ? 'Aktif' : 'Nonaktif' }}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="longHoliday.enabled"
+                  aria-label="Toggle Mode Libur Panjang"
+                  @click="longHoliday.enabled = !longHoliday.enabled"
+                  class="relative inline-flex h-8 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus-visible:ring-2 focus-visible:ring-nandur-green focus-visible:ring-offset-2"
+                  :class="longHoliday.enabled ? 'bg-nandur-green' : 'bg-gray-300'"
+                >
+                  <span
+                    class="pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out"
+                    :class="longHoliday.enabled ? 'translate-x-6' : 'translate-x-0'"
+                  ></span>
+                </button>
+              </div>
+            </div>
+
+            <div
+              v-if="longHoliday.enabled"
+              class="bg-amber-50 border border-amber-200 rounded-xl p-4 flex gap-3 text-sm text-amber-800"
+            >
+              <svg class="w-5 h-5 shrink-0 text-amber-500 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+              </svg>
+              <p>Saat disimpan dalam kondisi aktif, pengunjung umum tidak bisa mengakses form reservasi dan hanya akan melihat logo Nandur Buku beserta pesan di bawah ini.</p>
+            </div>
+
+            <div class="space-y-4">
+              <div>
+                <label for="long-holiday-title" class="block text-sm font-bold text-nandur-text mb-2">
+                  Judul Pengumuman
+                </label>
+                <input
+                  id="long-holiday-title"
+                  type="text"
+                  v-model="longHoliday.title"
+                  placeholder="Big things are in the works!"
+                  class="w-full px-4 py-3 border-2 border-nandur-cream rounded-xl focus:border-nandur-green focus:ring-4 focus:ring-nandur-green/10 outline-none transition-all text-nandur-text bg-[#FDFBF7]"
+                />
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between mb-2">
+                  <label for="long-holiday-message" class="block text-sm font-bold text-nandur-text">
+                    Isi Pesan
+                  </label>
+                  <button
+                    type="button"
+                    @click="resetLongHolidayText"
+                    class="text-xs font-bold text-nandur-green hover:underline"
+                  >
+                    Reset ke Teks Default
+                  </button>
+                </div>
+                <textarea
+                  id="long-holiday-message"
+                  rows="4"
+                  v-model="longHoliday.message"
+                  placeholder="Tulis pengumuman libur panjang untuk pengunjung..."
+                  class="w-full px-4 py-3 border-2 border-nandur-cream rounded-xl focus:border-nandur-green focus:ring-4 focus:ring-nandur-green/10 outline-none transition-all text-nandur-text bg-[#FDFBF7] leading-relaxed"
+                ></textarea>
+              </div>
+            </div>
+
+            <div
+              v-if="longHolidayFeedback.message"
+              class="rounded-xl p-4 text-sm font-semibold border"
+              :class="longHolidayFeedback.type === 'success' ? 'bg-green-50 border-green-200 text-green-800' : 'bg-red-50 border-red-200 text-red-700'"
+            >
+              {{ longHolidayFeedback.message }}
+            </div>
+
+            <button
+              type="button"
+              @click="handleSaveLongHoliday"
+              :disabled="isSavingLongHoliday"
+              class="w-full bg-nandur-green hover:bg-nandur-hover text-white font-bold py-3.5 rounded-xl transition-all shadow-md hover:shadow-lg disabled:opacity-50 disabled:cursor-not-allowed active:scale-95 flex items-center justify-center gap-2"
+            >
+              <div v-if="isSavingLongHoliday" class="animate-spin rounded-full h-5 w-5 border-2 border-white border-t-transparent"></div>
+              <span>{{ isSavingLongHoliday ? 'Menyimpan...' : 'Simpan Pengaturan' }}</span>
+            </button>
           </div>
 
           <div class="bg-white rounded-3xl p-8 md:p-10 shadow-sm border border-nandur-cream">
@@ -502,17 +772,107 @@ const blockedDays = computed(() => {
           </div>
 
           <div v-if="blockedDays.length > 0" class="mt-8 bg-white rounded-3xl p-8 md:p-10 shadow-sm border border-nandur-cream">
-            <h3 class="text-xl font-bold text-nandur-text mb-4">Daftar Hari Libur</h3>
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+              <div class="flex items-center gap-2.5">
+                <h3 class="text-xl font-bold text-nandur-text">Daftar Hari Libur</h3>
+                <span class="text-xs font-bold bg-nandur-cream text-nandur-text px-2.5 py-1 rounded-full">
+                  {{ blockedDays.length }}
+                </span>
+              </div>
+
+              <label class="inline-flex items-center gap-2 text-sm font-semibold text-gray-600 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  :checked="allBlockedSelected"
+                  :disabled="isBulkUnblocking"
+                  @change="toggleSelectAllBlocked"
+                  class="w-4 h-4 rounded border-gray-300 text-nandur-green focus:ring-nandur-green cursor-pointer"
+                />
+                <span>Pilih Semua</span>
+              </label>
+            </div>
+
+            <!-- Toolbar Aksi Massal -->
+            <div class="flex flex-wrap items-center gap-2.5 mb-5 pb-5 border-b border-gray-100">
+              <button
+                v-if="pastBlockedDays.length > 0"
+                type="button"
+                @click="handleDeletePastBlockedDays"
+                :disabled="isBulkUnblocking || isUnblocking !== null"
+                class="bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 text-xs sm:text-sm font-bold py-2 px-3.5 rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Hapus yang Sudah Lewat ({{ pastBlockedDays.length }})
+              </button>
+
+              <button
+                v-if="selectedBlockedDays.length > 0"
+                type="button"
+                @click="handleDeleteSelectedBlockedDays"
+                :disabled="isBulkUnblocking || isUnblocking !== null"
+                class="bg-nandur-green hover:bg-nandur-hover text-white text-xs sm:text-sm font-bold py-2 px-3.5 rounded-xl transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Hapus Terpilih ({{ selectedBlockedDays.length }})
+              </button>
+
+              <button
+                type="button"
+                @click="handleDeleteAllBlockedDays"
+                :disabled="isBulkUnblocking || isUnblocking !== null"
+                class="sm:ml-auto bg-white border border-red-200 hover:bg-red-50 text-red-600 text-xs sm:text-sm font-bold py-2 px-3.5 rounded-xl transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                Hapus Semua
+              </button>
+            </div>
+
+            <!-- Progress Batch -->
+            <div
+              v-if="isBulkUnblocking"
+              class="mb-4 bg-nandur-green/5 border border-nandur-green/20 rounded-xl p-3.5 flex items-center gap-3 text-sm font-semibold text-nandur-green"
+            >
+              <div class="animate-spin rounded-full h-4 w-4 border-2 border-nandur-green/30 border-t-nandur-green shrink-0"></div>
+              <span>Menghapus {{ bulkProgress.current }} dari {{ bulkProgress.total }} tanggal...</span>
+            </div>
+
             <div class="space-y-3">
-              <div v-for="date in blockedDays" :key="date" class="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-gray-50 rounded-xl border border-gray-100 gap-3">
-                <span class="font-bold text-gray-700">{{ formatDateIndo(date) }}</span>
+              <div
+                v-for="date in blockedDays"
+                :key="date"
+                class="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-gray-50 rounded-xl border border-gray-100 gap-3 transition-colors"
+                :class="selectedBlockedDays.includes(date) ? 'border-nandur-green/40 bg-nandur-green/[0.03]' : ''"
+              >
+                <label class="flex items-center gap-3 cursor-pointer flex-1 min-w-0">
+                  <input
+                    type="checkbox"
+                    :value="date"
+                    v-model="selectedBlockedDays"
+                    :disabled="isBulkUnblocking"
+                    class="w-4 h-4 rounded border-gray-300 text-nandur-green focus:ring-nandur-green cursor-pointer shrink-0"
+                  />
+                  <div class="flex flex-wrap items-center gap-2 min-w-0">
+                    <span class="font-bold text-gray-700">{{ formatDateIndo(date) }}</span>
+                    <span
+                      v-if="isPastBlockedDay(date)"
+                      class="text-[11px] font-bold bg-gray-200/80 text-gray-600 px-2 py-0.5 rounded-full"
+                    >
+                      Sudah Lewat
+                    </span>
+                    <span
+                      v-else
+                      class="text-[11px] font-bold bg-nandur-green/10 text-nandur-green px-2 py-0.5 rounded-full"
+                    >
+                      Akan Datang
+                    </span>
+                  </div>
+                </label>
+
                 <button 
+                  type="button"
                   @click="handleUnblockDay(date)"
-                  :disabled="isUnblocking === date"
-                  class="bg-white border border-gray-200 hover:border-nandur-green hover:text-nandur-green text-sm font-bold py-2 px-4 rounded-lg transition-all"
+                  :disabled="isUnblocking === date || isBulkUnblocking"
+                  class="bg-white border border-gray-200 hover:border-red-300 hover:text-red-600 text-sm font-bold py-2 px-4 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                 >
                   <span v-if="isUnblocking === date">Memproses...</span>
-                  <span v-else>Buka Kembali</span>
+                  <span v-else>{{ isPastBlockedDay(date) ? 'Hapus' : 'Buka Kembali' }}</span>
                 </button>
               </div>
             </div>
